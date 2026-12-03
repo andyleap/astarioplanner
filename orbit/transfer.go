@@ -1366,10 +1366,25 @@ func finishWithPlane(eph *Ephemeris, craft CraftState, plan *TransferPlan, via *
 		how        string
 	}
 	var opts []option
+	// flown: the option, as burned, ends in a usable orbit around via (a held-frame burn can't fly
+	// every impulsive plane change; one that would brake the ship into the body is no option)
+	flown := func(nodes []*ManeuverNode) bool {
+		tr := run(nodes)
+		for _, x := range tr.Sections {
+			if x.End == EndImpact {
+				return false
+			}
+		}
+		fin := sectionAfter(tr, via, nodes[len(nodes)-1].T)
+		return fin != nil && fin.Conic.E < 0.5 && Periapsis(fin.Conic) > via.Radius
+	}
 	pcA := PlaneChangeNode(finA.Conic, DesiredNormal(finA.Conic.W, pt), finA.T0+1)
 	if pcA != nil {
 		Fly(plan.Burn, plan.Control, pcA)
-		opts = append(opts, option{cat(pre, capA, pcA), DvMag(capA), DvMag(pcA), "in the low orbit"})
+		fitHeldPlaneChange(eph, finA, pcA, pt)
+		if nodes := cat(pre, capA, pcA); flown(nodes) {
+			opts = append(opts, option{nodes, DvMag(capA), DvMag(pcA), "in the low orbit"})
+		}
 	}
 
 	// B: high ellipse
@@ -1394,18 +1409,22 @@ func finishWithPlane(eph *Ephemeris, craft CraftState, plan *TransferPlan, via *
 			pcB := PlaneChangeNode(ell.Conic, DesiredNormal(ell.Conic.W, pt), ell.T0+1)
 			if pcB != nil {
 				Fly(plan.Burn, plan.Control, pcB)
+				fitHeldPlaneChange(eph, ell, pcB, pt)
 				fin := after(cat(pre, capB, pcB))
 				if fin != nil && fin.Conic.E < 1 {
 					tP := NextTimeOfTrue(fin.Conic, 0, fin.T0+1)
 					st := StateAt(fin.Conic, tP)
 					circ := circNode(tP, math.Sqrt(via.Mu/Len(st.R))-Len(st.V))
 					Fly(plan.Burn, plan.Control, circ)
-					opts = append(opts, option{cat(pre, capB, pcB, circ), DvMag(capB) + DvMag(circ), DvMag(pcB), "near apoapsis of a high capture ellipse"})
+					if nodes := cat(pre, capB, pcB, circ); flown(nodes) {
+						opts = append(opts, option{nodes, DvMag(capB) + DvMag(circ), DvMag(pcB), "near apoapsis of a high capture ellipse"})
+					}
 				}
 			}
 		}
 	}
 	if len(opts) == 0 {
+		plan.Notes = append(plan.Notes, fmt.Sprintf("Arrival plane is %s° off; no plane change could be flown safely here, so the orbit stays in the arrival plane.", toFixed(errDeg, 1)))
 		return
 	}
 	best := opts[0]
@@ -1422,6 +1441,71 @@ func finishWithPlane(eph *Ephemeris, craft CraftState, plan *TransferPlan, via *
 		label = pt.Label
 	}
 	plan.Notes = append(plan.Notes, fmt.Sprintf("Arrival plane is %s° off %s: plane change %s (%s m/s).", toFixed(errDeg, 1), label, best.how, toFixed(best.plane, 0)))
+}
+
+// fitHeldPlaneChange re-fits a finite plane change flown with a held [prograde, normal, radial]
+// mix (vector hold, two trackers). The thrust follows the turning velocity, so the impulsive node
+// (for a large angle mostly retrograde) would keep braking until the ship stops and falls. Starting
+// from a pure normal burn (turns the velocity at constant speed: |dv| = angle x speed) and from the
+// impulsive mix, the held mix is tuned on the flown result: the wanted plane, the same orbit shape.
+// before is the conic the burn starts from; n.T stays.
+func fitHeldPlaneChange(eph *Ephemeris, before *Section, n *ManeuverNode, pt PlaneTarget) {
+	if n == nil || n.Burn == nil || (n.Track != TrackHold && n.Track != TrackOrbital) {
+		return
+	}
+	ref := before.Conic
+	t0 := before.T0 + 1e-3
+	st := StateAt(ref, t0)
+	at := StateAt(ref, n.T)
+	speed := Len(at.V)
+	angle := PlaneError(ref.W, pt)
+	if !(speed > 0) || angle < 1e-4 {
+		return
+	}
+	horizon := n.T - t0 + 2*BurnTiming(4*speed, *n.Burn).Duration + 60
+	result := func(dv V3) (Conic, bool) {
+		c := *n
+		c.Dv = dv
+		tr := Predict(eph, before.Frame, st.R, st.V, t0, PredictOptions{Nodes: []*ManeuverNode{&c}, Horizon: horizon, MaxSections: 4})
+		for _, x := range tr.Sections {
+			if x.End == EndImpact {
+				return Conic{}, false
+			}
+		}
+		s := sectionAfter(tr, before.Frame, n.T)
+		if s == nil {
+			return Conic{}, false
+		}
+		return s.Conic, true
+	}
+	cost := func(x []float64) float64 {
+		dv := V3{x[0], x[1], x[2]}
+		c, ok := result(dv)
+		if !ok || !(c.E < 1) {
+			return 1e12
+		}
+		deg := PlaneError(c.W, pt) * 180 / math.Pi
+		dSlr := 100 * (c.Slr - ref.Slr) / ref.Slr
+		dE := 100 * (c.E - ref.E)
+		return deg*deg + dSlr*dSlr + dE*dE + 0.01*Len(dv)/speed*100
+	}
+	sign := 1.0
+	if n.Dv[1] < 0 {
+		sign = -1
+	}
+	starts := [][]float64{{0, sign * angle * speed, 0}, {n.Dv[0], n.Dv[1], n.Dv[2]}}
+	var best *NMResult
+	for _, x0 := range starts {
+		st := speed * 0.1
+		res := NelderMead(cost, x0, []float64{st, st, st}, NMOptions{MaxIter: 300})
+		if best == nil || res.Fx < best.Fx {
+			r := res
+			best = &r
+		}
+	}
+	if best != nil && best.Fx < 1e11 {
+		n.Dv = V3{best.X[0], best.X[1], best.X[2]}
+	}
 }
 
 // arrivalSection is the target-frame conic in effect after the last of nodes (or the first one
