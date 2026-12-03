@@ -555,6 +555,57 @@ func RefineNode(eph *Ephemeris, craft CraftState, seed *ManeuverNode, target *Bo
 	return RefineResult{Node: node, Traj: ev.Traj, TargetPe: ev.TargetPe, Closest: ev.Closest, Encounter: ev.Encounter, TargetW: ev.TargetW}
 }
 
+// refineDeparture refines the departure burn. With a wanted arrival plane it refines twice, with
+// and without steering the arrival plane, and keeps the cheaper whole: departure + capture + the
+// plane change still left at the target. Steering at departure is a local search with a soft plane
+// term; on its own it can spend tens of m/s out of plane and still arrive far off.
+func refineDeparture(eph *Ephemeris, craft CraftState, seed *ManeuverNode, via *Body, plan *TransferPlan, horizon, step float64) RefineResult {
+	earliest := craft.T + plan.Lead
+	if plan.Plane == nil {
+		return RefineNode(eph, craft, seed, via, plan.TargetAltitude, horizon, step, 250, nil, earliest)
+	}
+	pt := *plan.Plane
+	held := plan.Burn != nil && (plan.Control == ControlVector || plan.Control == ControlTracker2)
+	best := RefineNode(eph, craft, seed, via, plan.TargetAltitude, horizon, step, 250, nil, earliest)
+	bestCost := arrivalCost(best, via, pt, held)
+	// which side of the target the arrival passes sets the arrival plane (and its direction); a
+	// local search can't swing from one side to the other, so start it from a few normal offsets
+	for _, dn := range []float64{0, -1, 1, -3, 3} {
+		s := *seed
+		s.Dv[1] += dn * jmax(2, 0.05*DvMag(seed))
+		r := RefineNode(eph, craft, &s, via, plan.TargetAltitude, horizon, step, 250, plan.Plane, earliest)
+		if c := arrivalCost(r, via, pt, held); c < bestCost {
+			best, bestCost = r, c
+		}
+	}
+	return best
+}
+
+// arrivalCost estimates a refined departure's total: its burn, the capture into a circular orbit at
+// the arrival periapsis and the plane change to pt (Inf without a clean encounter). held: the plane
+// change is a finite held-frame burn, which turns a large angle as a normal burn (angle x speed)
+// rather than the impulsive chord.
+func arrivalCost(r RefineResult, via *Body, pt PlaneTarget, held bool) float64 {
+	if !r.Encounter || !(r.TargetPe > via.Radius) || r.TargetW == nil {
+		return math.Inf(1)
+	}
+	vInf := 0.0
+	for _, s := range r.Traj.Sections {
+		if s.Frame == via {
+			if s.Conic.A < 0 {
+				vInf = math.Sqrt(-via.Mu / s.Conic.A)
+			}
+			break
+		}
+	}
+	angle := PlaneError(*r.TargetW, pt)
+	plane := PlaneChangeEstimate(via, r.TargetPe, angle)
+	if held && angle > 0 {
+		plane *= (angle / 2) / math.Sin(angle/2) // chord -> arc
+	}
+	return DvMag(r.Node) + CaptureDv(via.Mu, vInf, r.TargetPe) + plane
+}
+
 // sectionAfter is the first non-burn conic in frame starting at or after t (the orbit left by a node at t).
 func sectionAfter(traj *Trajectory, frame *Body, t float64) *Section {
 	for _, s := range traj.Sections {
@@ -1180,7 +1231,7 @@ func ApplyOption(eph *Ephemeris, craft CraftState, plan *TransferPlan, opt *Tran
 		per = parking.Period
 	}
 	step := jmax(minStep, per/div)
-	r0 := RefineNode(eph, craft, seed, via, plan.TargetAltitude, horizon, step, 250, plan.Plane, craft.T+plan.Lead)
+	r0 := refineDeparture(eph, craft, seed, via, plan, horizon, step)
 	plan.Refine = &r0
 	plan.Nodes = []*ManeuverNode{r0.Node}
 	r := plan.Refine
@@ -1367,7 +1418,8 @@ func finishWithPlane(eph *Ephemeris, craft CraftState, plan *TransferPlan, via *
 	}
 	var opts []option
 	// flown: the option, as burned, ends in a usable orbit around via (a held-frame burn can't fly
-	// every impulsive plane change; one that would brake the ship into the body is no option)
+	// every impulsive plane change; one that would brake the ship into the body, or miss the plane
+	// or the circular orbit, is no option)
 	flown := func(nodes []*ManeuverNode) bool {
 		tr := run(nodes)
 		for _, x := range tr.Sections {
@@ -1376,7 +1428,7 @@ func finishWithPlane(eph *Ephemeris, craft CraftState, plan *TransferPlan, via *
 			}
 		}
 		fin := sectionAfter(tr, via, nodes[len(nodes)-1].T)
-		return fin != nil && fin.Conic.E < 0.5 && Periapsis(fin.Conic) > via.Radius
+		return fin != nil && fin.Conic.E < 0.15 && Periapsis(fin.Conic) > via.Radius && PlaneError(fin.Conic.W, pt) < 5*math.Pi/180
 	}
 	pcA := PlaneChangeNode(finA.Conic, DesiredNormal(finA.Conic.W, pt), finA.T0+1)
 	if pcA != nil {
@@ -1489,11 +1541,9 @@ func fitHeldPlaneChange(eph *Ephemeris, before *Section, n *ManeuverNode, pt Pla
 		dE := 100 * (c.E - ref.E)
 		return deg*deg + dSlr*dSlr + dE*dE + 0.01*Len(dv)/speed*100
 	}
-	sign := 1.0
-	if n.Dv[1] < 0 {
-		sign = -1
-	}
-	starts := [][]float64{{0, sign * angle * speed, 0}, {n.Dv[0], n.Dv[1], n.Dv[2]}}
+	// pure normal either way round (the plane can be turned through the angle or the long way),
+	// and the impulsive mix
+	starts := [][]float64{{0, angle * speed, 0}, {0, -angle * speed, 0}, {n.Dv[0], n.Dv[1], n.Dv[2]}}
 	var best *NMResult
 	for _, x0 := range starts {
 		st := speed * 0.1

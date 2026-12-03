@@ -36,3 +36,31 @@ func TestArrivalPlaneChangeFlown(t *testing.T) {
 		})
 	}
 }
+
+// TestArrivalPlaneIon: the same moon, ion only (0.18 m/s²). Steering the arrival plane at departure
+// spent ~80 m/s out of plane and still arrived 124° off; the plan must instead arrive on the side of
+// the moon that is cheap to fix, and end circular in the wanted plane.
+func TestArrivalPlaneIon(t *testing.T) {
+	snap, eph, craft, target := loadSnap(t, "testdata/aliuna-belt-plane-ion.json")
+	o := snap.Opts
+	plan := PlanTransfer(eph, craft, target, o)
+	notes := notesOf(plan)
+	tr := Predict(eph, craft.Frame, craft.R, craft.V, craft.T, PredictOptions{Nodes: plan.Nodes, Horizon: 6e4, MaxSections: 16})
+	if anyImpact(tr) {
+		t.Fatalf("impact: %s", notes)
+	}
+	fin := lastIn(tr, target, false)
+	if fin == nil {
+		t.Fatalf("no section in target: %s", notes)
+	}
+	total := 0.0
+	for _, n := range plan.Nodes {
+		total += DvMag(n)
+	}
+	alt := Periapsis(fin.Conic) - target.Radius
+	deg := PlaneError(fin.Conic.W, *o.Plane) * 180 / math.Pi
+	if fin.Conic.E > 0.03 || math.Abs(alt-o.TargetAltitude) > 0.1*o.TargetAltitude || deg > 2 || total > 180 {
+		t.Fatalf("total %.0f m/s, final e %.3f alt %.0f (want %.0f), plane %.1f° off: %s", total, fin.Conic.E, alt, o.TargetAltitude, deg, notes)
+	}
+	t.Logf("total %.0f m/s: %s", total, notes)
+}
