@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Astario Planner</title>
+    <link rel="stylesheet" href="./src/style.css" />
+  </head>
+  <body>
+    <header id="top">
+      <strong>Astario Map</strong>
+      <span id="conn" class="pill">connecting…</span>
+      <span id="clock"></span>
+      <span class="spacer"></span>
+      <label>Focus <select id="focus"></select></label>
+      <label><input type="checkbox" id="soi" checked /> SoI</label>
+      <label title="Show the full planner (objectives, budgets, porkchop, raw node editing)"><input type="checkbox" id="advanced" /> advanced</label>
+    </header>
+    <section id="guide-full">
+      <button id="guide-awake" class="guide-toggle awake">Keep screen on</button>
+      <div id="guide-host"></div>
+      <button id="guide-off" class="guide-toggle">Show map &amp; planner</button>
+    </section>
+    <button id="guide-on" class="guide-toggle">Burn guide</button>
+    <main>
+      <div id="view"></div>
+      <aside id="side">
+        <nav id="tabs">
+          <button data-tab="telemetry" class="active">Flight</button>
+          <button data-tab="planner">Planner</button>
+        </nav>
+        <div id="panels"></div>
+      </aside>
+    </main>
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>

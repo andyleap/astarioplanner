@@ -1,0 +1,79 @@
+name: Release
+
+# Push a version tag (e.g. `git tag v0.1.0 && git push origin v0.1.0`) to build astarioplanner for every
+# platform, with the web client embedded, and publish a GitHub release with the archives.
+# Run it by hand (Actions > Release > Run workflow) to just build the archives as an artifact.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # tags, for the version string
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build the web client
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Embed it
+        run: |
+          find dist -mindepth 1 ! -name .gitkeep -exec rm -rf {} +
+          cp -r web/dist/. dist/
+
+      - name: Test
+        run: go test -timeout 20m ./...
+
+      - name: Build and package every platform
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          version=$(git describe --tags --always)
+          mkdir -p release
+          for target in windows/amd64 windows/arm64 linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            os=${target%/*}; arch=${target#*/}
+            name="astarioplanner-${version}-${os}-${arch}"
+            stage="release/${name}"
+            mkdir -p "$stage"
+            bin=astarioplanner; [ "$os" = windows ] && bin=astarioplanner.exe
+            GOOS=$os GOARCH=$arch go build -trimpath -ldflags "-s -w -X main.version=${version}" -o "$stage/$bin" .
+            cp README.md THIRD_PARTY_NOTICES.md LICENSE "$stage/"
+            if [ "$os" = windows ]; then
+              (cd release && zip -qr "${name}.zip" "$name")
+            else
+              tar -C release -czf "release/${name}.tar.gz" "$name"
+            fi
+            rm -rf "$stage"
+            echo "packaged $name"
+          done
+          (cd release && sha256sum astarioplanner-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: astarioplanner-release
+          path: release/*
+
+      - name: Publish the release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" release/* --title "$GITHUB_REF_NAME" --generate-notes --verify-tag

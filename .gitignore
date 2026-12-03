@@ -1,0 +1,10 @@
+node_modules/
+web/dist/
+# the built web client, copied in for embedding; .gitkeep keeps the folder so `go build` works without it
+/dist/*
+!/dist/.gitkeep
+/astarioplanner
+/astarioplanner.exe
+*.exe~
+*.test
+*.test.exe
