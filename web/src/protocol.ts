@@ -303,6 +303,8 @@ export interface PlanStateMsg {
   nodes: NodeMsg[];
   /** Tracker burns to fly, in time order (burns that can't be flown are included, with `problem`). */
   schedules: BurnScheduleMsg[];
+  /** Electric energy (J) all the plan's ion burns use; absent = none. */
+  energy?: number;
   /** What an ion-cruise plan would fire: main engines and the ion drive (both non-empty = available). */
   mainKinds: string[];
   cruiseKinds: string[];
@@ -342,6 +344,8 @@ export interface NodeMsg {
    * vector in the orbital frame [prograde, normal, radial-out] of the body whose SoI the ship is in
    * (re-aim continuously as the orbit turns), at full thrust from `start` to `end`.
    */
+  /** Electric energy (J) this burn's ion thrusters use; absent = none. */
+  energy?: number;
   hold?: {
     dir: V3; axis: number; axisName: string;
     /** The frame is the orbit relative to this body (a capture that may start before entering its SoI). */

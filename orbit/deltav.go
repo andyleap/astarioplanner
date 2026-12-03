@@ -152,6 +152,17 @@ func BestAxis(f *CraftDetail) int {
 	return b
 }
 
+// AxisPower is the electric power (W) the thrusters on craft axis k draw at full thrust.
+func AxisPower(f *CraftDetail, k int) float64 {
+	w := 0.0
+	for _, t := range f.Thrust.Thrusters {
+		if t.Dir == k && t.Available > 0 {
+			w += t.Power
+		}
+	}
+	return w
+}
+
 // KindLabels are friendly names for thruster component kinds.
 var KindLabels = map[string]string{
 	"ThrusterCombustion":     "Combustion",

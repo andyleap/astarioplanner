@@ -256,6 +256,8 @@ type nodeMsg struct {
 	StopAtEntry bool `json:"stopAtEntry,omitempty"`
 	// Hold (vector free-aim): the attitude to hold during the burn.
 	Hold *holdMsg `json:"hold,omitempty"`
+	// Energy is the electric energy (J) the burn's ion thrusters use; 0 = none.
+	Energy F `json:"energy,omitempty"`
 }
 
 // holdMsg is a vector free-aim burn: keep ship axis Axis pointing along Dir, a unit vector in the
@@ -372,7 +374,9 @@ type planStateMsg struct {
 	Status        statusMsg         `json:"status"`
 	Nodes         []nodeMsg         `json:"nodes"`
 	Schedules     []burnScheduleMsg `json:"schedules"`
-	Plan          *planSummary      `json:"plan,omitempty"`
+	// Energy is the electric energy (J) the whole plan's ion burns use; 0 = none.
+	Energy F            `json:"energy,omitempty"`
+	Plan   *planSummary `json:"plan,omitempty"`
 	// CruiseKinds / MainKinds: what an ion cruise plan would use (both non-empty = available).
 	CruiseKinds []string `json:"cruiseKinds"`
 	MainKinds   []string `json:"mainKinds"`

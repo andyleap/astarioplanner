@@ -3,7 +3,7 @@
 // mirrors the shared plan state (PlanStateMsg) and sends commands.
 import { AXIS_NAMES, type BodyInfo, type BurnTable, type Control, type NodeMsg, type PlanSettings, type PlanSummary, type V3 } from "../protocol";
 import { store } from "../store";
-import { el, fmtDeg, fmtDist, fmtDuration, fmtForce, fmtMass, fmtSpeed, kindsLabel } from "./format";
+import { el, fmtDeg, fmtDist, fmtDuration, fmtEnergy, fmtForce, fmtMass, fmtSpeed, kindsLabel } from "./format";
 
 type NodeView = {
   root: HTMLElement; total: HTMLElement; tIn: HTMLInputElement; dvIns: HTMLInputElement[]; burn: HTMLElement; node: NodeMsg;
@@ -368,6 +368,8 @@ export class PlannerPanel {
       if (p.planeLabel != null) rows.push(["Final plane", `${p.planeLabel || "custom"}${p.midcourseDv ? ` · ${fmtSpeed(p.midcourseDv)} mid-course` : ""}${p.planeDv ? ` · +${fmtSpeed(p.planeDv)} plane change` : ""}`]);
       rows.push(["Depart in / TOF", `${fmtDuration(c.dep - now)} / ${fmtDuration(c.tof)}`]);
     }
+    const energy = store.planState?.energy;
+    if (energy) rows.push(["Ion power", `${fmtEnergy(energy)} for all burns`]);
     if (p.cruise) {
       const c = p.cruise;
       rows.push(["Ion cruise", `accelerate ${fmtSpeed(c.accelDv)} (${fmtDuration(c.accelTime)}) · coast ${fmtDuration(c.coast)} · brake ${fmtSpeed(c.brakeDv)} (${fmtDuration(c.brakeTime)})`]);
@@ -519,7 +521,7 @@ export class PlannerPanel {
     const now = t?.seconds ?? 0, active = document.activeElement;
     for (const n of nodes) {
       const v = this.nodeView(n);
-      v.total.textContent = `Δv ${fmtSpeed(n.dvMag)}${n.kinds?.length ? ` · ${kindsLabel(n.kinds)} only` : ""}`;
+      v.total.textContent = `Δv ${fmtSpeed(n.dvMag)}${n.energy ? ` · ${fmtEnergy(n.energy)} power` : ""}${n.kinds?.length ? ` · ${kindsLabel(n.kinds)} only` : ""}`;
       if (v.tIn !== active) v.tIn.value = (n.t - now).toFixed(1);
       v.dvIns.forEach((i, k) => { if (i !== active) i.value = n.dv[k].toFixed(2); });
       if (n.hold) v.burn.replaceChildren(this.holdBlock(n));

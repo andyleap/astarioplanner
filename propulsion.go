@@ -206,6 +206,22 @@ func ctorFloat(cb contentBlock, i int) float64 {
 	return 0
 }
 
+// thrusterPower is the electric power (W) a thruster draws at full thrust: ion thrusters only
+// (0 otherwise). The draw scales with the material like the thrust, and efficiency divides it:
+// ctor[0] x (electricPower + thrust - 1) / efficiency (argentum: 30 kW x 2 / 1.25 = 48 kW, checked
+// in game).
+func (c *content) thrusterPower(id, material string) float64 {
+	cb := c.Blocks[id]
+	if componentKind(cb.Component) != "ThrusterIon" {
+		return 0
+	}
+	eb := c.bonus(material, "efficiency")
+	if !(eb > 0) {
+		eb = 1
+	}
+	return ctorFloat(cb, 0) * (c.bonus(material, "electricPower") + c.bonus(material, "thrust") - 1) / eb
+}
+
 // thrusterPerf: max thrust (N) and exhaust velocity (m/s; +Inf = propellant-free, 0 = nothing to burn)
 // of a thruster block in a material, given what it can burn.
 func (c *content) thrusterPerf(id, material string, fd feed) (thrust, ve float64, model string) {

@@ -294,6 +294,9 @@ func describeStack(c *content, ships []shipRaw, seatPos *[3]int) shipInfo {
 		t := map[string]any{
 			"kind": p.kind, "dir": p.idx, "available": avail, "max": max, "on": !p.off, "model": model,
 		}
+		if w := c.thrusterPower(p.b.ID, p.b.Material); w > 0 && avail > 0 {
+			t["power"] = w
+		}
 		if !math.IsInf(ve, 1) {
 			key := fmt.Sprint(p.kind, roots)
 			fi, ok := feeds[key]

@@ -182,6 +182,8 @@ type ThrusterInfo struct {
 	Nets []int `json:"nets,omitempty"`
 	// VeHint is the exhaust velocity (m/s) for the propellant it can reach; 0 = propellant-free/unknown.
 	VeHint float64 `json:"veHint,omitempty"`
+	// Power is the electric power (W) it draws at full thrust (ion); 0 = none, or switched off.
+	Power float64 `json:"power,omitempty"`
 }
 
 // FluidInfo is one fluid in a propellant network.

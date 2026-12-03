@@ -24,6 +24,15 @@ export function fmtMass(kg: number): string {
   return kg >= 1e3 ? `${(kg / 1e3).toFixed(2)} t` : `${kg.toFixed(0)} kg`;
 }
 
+/** Electric energy, joules (the game's battery capacities are in J: a battery holds 12 MJ). */
+export function fmtEnergy(j: number): string {
+  const a = Math.abs(j);
+  if (a >= 1e9) return `${(j / 1e9).toFixed(2)} GJ`;
+  if (a >= 1e6) return `${(j / 1e6).toFixed(a >= 1e8 ? 0 : 1)} MJ`;
+  if (a >= 1e3) return `${(j / 1e3).toFixed(0)} kJ`;
+  return `${j.toFixed(0)} J`;
+}
+
 export function fmtAccel(a: number): string {
   return `${a.toFixed(2)} m/s²`;
 }

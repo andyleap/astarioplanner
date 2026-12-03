@@ -162,6 +162,10 @@ func (s *session) buildPlanState() planStateMsg {
 				}
 			}
 		}
+		if f != nil {
+			nm.Energy = F(s.burnEnergy(n, f, nm))
+			m.Energy += nm.Energy
+		}
 		m.Nodes = append(m.Nodes, nm)
 	}
 	sort.SliceStable(m.Schedules, func(i, j int) bool { return m.Schedules[i].Start < m.Schedules[j].Start })
@@ -356,4 +360,36 @@ func rf(x float64) F {
 		return F(x)
 	}
 	return F(math.Round(x*1000) / 1000)
+}
+
+// burnEnergy is the electric energy (J) a burn's ion thrusters use: the draw on each craft axis
+// that fires x how long it fires. Tracker burns fire the axes of their key holds (an orbit-lock
+// hold counts as the best axis); every other burn fires the best axis for its whole duration.
+func (s *session) burnEnergy(n *orbit.ManeuverNode, f *orbit.CraftDetail, nm nodeMsg) float64 {
+	best := orbit.BestAxis(f)
+	if nm.Schedule != nil && nm.Schedule.Problem == "" && len(nm.Schedule.Holds) > 0 {
+		e := 0.0
+		for _, h := range nm.Schedule.Holds {
+			ax := h.Axis
+			if ax < 0 {
+				ax = best
+			}
+			e += math.Max(0, float64(h.Release-h.Begin)) * orbit.AxisPower(f, ax)
+		}
+		return e
+	}
+	w := orbit.AxisPower(f, best)
+	if w == 0 {
+		return 0
+	}
+	dur := float64(nm.End - nm.Start)
+	if !(dur > 0) {
+		if m := s.modelOf(f); m != nil {
+			dur = orbit.BurnTiming(orbit.DvMag(n), *m).Duration
+		}
+	}
+	if !(dur > 0) || math.IsInf(dur, 0) {
+		return 0
+	}
+	return dur * w
 }
