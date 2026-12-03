@@ -43,6 +43,7 @@ func TestArrivalPlaneChangeFlown(t *testing.T) {
 func TestArrivalPlaneIon(t *testing.T) {
 	snap, eph, craft, target := loadSnap(t, "testdata/aliuna-belt-plane-ion.json")
 	o := snap.Opts
+	o.Objective = ObjectiveMinDv // the snapshot asked for "fastest"; the plane handling is what's tested
 	plan := PlanTransfer(eph, craft, target, o)
 	notes := notesOf(plan)
 	tr := Predict(eph, craft.Frame, craft.R, craft.V, craft.T, PredictOptions{Nodes: plan.Nodes, Horizon: 6e4, MaxSections: 16})

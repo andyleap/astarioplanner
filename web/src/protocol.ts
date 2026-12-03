@@ -342,7 +342,11 @@ export interface NodeMsg {
    * vector in the orbital frame [prograde, normal, radial-out] of the body whose SoI the ship is in
    * (re-aim continuously as the orbit turns), at full thrust from `start` to `end`.
    */
-  hold?: { dir: V3; axis: number; axisName: string };
+  hold?: {
+    dir: V3; axis: number; axisName: string;
+    /** The frame is the orbit relative to this body (a capture that may start before entering its SoI). */
+    relTo?: string;
+  };
 }
 
 export interface BurnTable {

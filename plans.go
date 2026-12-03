@@ -63,6 +63,8 @@ type planFileNode struct {
 	Kinds    []string   `json:"kinds,omitempty"`
 	// StopAtEntry: the burn ends on entering another body's SoI (ion cruise).
 	StopAtEntry bool `json:"stopAtEntry,omitempty"`
+	// AimRel: the body (uid) the burn is aimed relative to, when not the one whose SoI it starts in.
+	AimRel uint64 `json:"aimRel,omitempty"`
 }
 
 // planFile is the session's plan state as stored per save (format version 2).

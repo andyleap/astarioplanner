@@ -50,6 +50,10 @@ type ManeuverNode struct {
 	// StopAtEntry: the burn ends when the craft enters another body's SoI (an ion cruise burn is cut
 	// there rather than carried on in the new frame, where the trackers would follow that body).
 	StopAtEntry bool
+	// AimRel, when set, is the body a tracked burn is aimed relative to while flown in its parent's
+	// SoI: a capture burn that starts before entering the target's SoI brakes against the velocity
+	// relative to the target, not the parent. Inside AimRel's own SoI it changes nothing.
+	AimRel *Body
 }
 
 // BurnModel is a finite-burn model.

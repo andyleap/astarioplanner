@@ -787,6 +787,9 @@ func finishCruise(eph *Ephemeris, craft CraftState, plan *TransferPlan, target *
 		} else {
 			cap.Kinds = o.MainKinds
 			Fly(o.Burn, o.Control, cap)
+			if o.Control == ControlVector {
+				cap.AimRel = target
+			}
 			if last != nil && BurnStart(cap) < 2*last.T-BurnStart(last) {
 				plan.Notes = append(plan.Notes, "The capture burn overlaps the end of the braking burn: brake earlier or lower the arrival.")
 			}

@@ -311,7 +311,11 @@ func (s *session) restore(dir string, switched bool) {
 	s.note = pf.Note
 	maxID := 0
 	for _, n := range pf.Nodes {
-		s.nodes = append(s.nodes, &orbit.ManeuverNode{ID: n.ID, T: n.T, Dv: orbit.V3(n.Dv), Track: n.Track, Circular: n.Circular, Kinds: n.Kinds, StopAtEntry: n.StopAtEntry})
+		node := &orbit.ManeuverNode{ID: n.ID, T: n.T, Dv: orbit.V3(n.Dv), Track: n.Track, Circular: n.Circular, Kinds: n.Kinds, StopAtEntry: n.StopAtEntry}
+		if n.AimRel != 0 {
+			node.AimRel = s.eph.Get(n.AimRel)
+		}
+		s.nodes = append(s.nodes, node)
 		if n.ID > maxID {
 			maxID = n.ID
 		}
@@ -1225,7 +1229,11 @@ func (s *session) persistBytes() []byte {
 		Note: s.note, Nodes: []planFileNode{},
 	}
 	for _, n := range s.nodes {
-		pf.Nodes = append(pf.Nodes, planFileNode{ID: n.ID, T: n.T, Dv: [3]float64(n.Dv), Track: n.Track, Circular: n.Circular, Kinds: n.Kinds, StopAtEntry: n.StopAtEntry})
+		fn := planFileNode{ID: n.ID, T: n.T, Dv: [3]float64(n.Dv), Track: n.Track, Circular: n.Circular, Kinds: n.Kinds, StopAtEntry: n.StopAtEntry}
+		if n.AimRel != nil {
+			fn.AimRel = n.AimRel.UID
+		}
+		pf.Nodes = append(pf.Nodes, fn)
 	}
 	if s.plan != nil && s.plan.Kind == "rendezvous" && s.plan.Rendezvous != nil {
 		a := s.plan.Rendezvous.Arrival

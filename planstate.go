@@ -135,6 +135,9 @@ func (s *session) buildPlanState() planStateMsg {
 					ax := orbit.BestAxis(f)
 					d := orbit.Scale(n.Dv, 1/orbit.DvMag(n))
 					nm.Hold = &holdMsg{Dir: P3{r4(d[0]), r4(d[1]), r4(d[2])}, Axis: ax, AxisName: orbit.AxisNames[ax]}
+					if n.AimRel != nil {
+						nm.Hold.RelTo = n.AimRel.Name
+					}
 					nm.StartClock, nm.EndClock = s.clockLabel(start), s.clockLabel(2*n.T-start)
 				}
 			} else if n.Track != "" {

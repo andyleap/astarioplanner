@@ -265,6 +265,9 @@ type holdMsg struct {
 	Dir      P3     `json:"dir"`
 	Axis     int    `json:"axis"`
 	AxisName string `json:"axisName"`
+	// RelTo names the body the frame is taken relative to (the target of a capture burn that starts
+	// before entering its SoI); empty = the body whose SoI the ship is in.
+	RelTo string `json:"relTo,omitempty"`
 }
 
 type optionMsg struct {

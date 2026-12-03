@@ -37,6 +37,7 @@ const (
 	KindUnsupported  = "unsupported"
 	MinKeySeconds    = 1.0 // shortest key press worth flying by hand (s)
 	tooFast          = "Capture burn"
+	captureUntuned   = "Capture (vector aim)"
 )
 
 // ---- small JavaScript-compat helpers -----------------------------------------------------------
@@ -411,12 +412,18 @@ func EntryToPeriapsis(target *Body, vInf, rp float64) float64 {
 }
 
 // CaptureFeasible: a finite capture burn centred on periapsis must start inside the SoI (else it
-// can't be flown as planned).
-func CaptureFeasible(target *Body, vInf, rp, capDv float64, burn *BurnModel) bool {
+// can't be flown as planned). early: the burn may start before SoI entry (vector aim brakes against
+// the target from outside), up to a few times the fall time; the planner then tunes it on the
+// flown result and steps to a slower option if that fails.
+func CaptureFeasible(target *Body, vInf, rp, capDv float64, burn *BurnModel, early bool) bool {
 	if burn == nil {
 		return true
 	}
-	return BurnTiming(capDv, *burn).Half < 0.9*EntryToPeriapsis(target, vInf, rp)
+	limit := 0.9
+	if early {
+		limit = 3
+	}
+	return BurnTiming(capDv, *burn).Half < limit*EntryToPeriapsis(target, vInf, rp)
 }
 
 // CaptureDv is the circular capture delta-v at periapsis radius rp from arrival v_inf.
@@ -769,8 +776,11 @@ func ChooseOption(front []*TransferOption, objective string, budget *float64) *T
 		return nil
 	}
 	cheapest := front[len(front)-1]
-	if objective == ObjectiveMinDv || budget == nil || !finite(*budget) {
+	if objective == ObjectiveMinDv {
 		return cheapest
+	}
+	if budget == nil || !finite(*budget) {
+		return front[0] // no budget (e.g. ion only: no fuel to run out of): simply the earliest arrival
 	}
 	for _, o := range front {
 		if o.Total <= *budget {
@@ -1029,7 +1039,7 @@ func PlanTransfer(eph *Ephemeris, craft CraftState, target *Body, opts PlanOptio
 		var ok []*TransferOption
 		inOk := map[*TransferOption]bool{}
 		for _, o := range all {
-			if o.VInf == nil || CaptureFeasible(via, *o.VInf, rp, o.CapDv, opts.Burn) {
+			if o.VInf == nil || CaptureFeasible(via, *o.VInf, rp, o.CapDv, opts.Burn, opts.Control == ControlVector) {
 				ok = append(ok, o)
 				inOk[o] = true
 			}
@@ -1094,7 +1104,7 @@ func PlanTransfer(eph *Ephemeris, craft CraftState, target *Body, opts PlanOptio
 }
 
 // applyNotes are the note prefixes a previously chosen option produced (dropped when re-applying).
-var applyNotes = []string{tooFast, "Refinement did not", "Refined trajectory still", "Mid-course correction", "Arrival plane is", "Burn takes",
+var applyNotes = []string{tooFast, captureUntuned, "Refinement did not", "Refined trajectory still", "Mid-course correction", "Arrival plane is", "Burn takes",
 	"Departure asymptote", "That departure"}
 
 // ApplyOption builds (and optionally refines) the departure node for a chosen option. Mutates plan.
@@ -1277,14 +1287,21 @@ func ApplyOption(eph *Ephemeris, craft CraftState, plan *TransferPlan, opt *Tran
 					break
 				}
 			}
-			if plan.Burn != nil && sIn != nil {
-				c2 := *cap
-				c2.Burn = plan.Burn
-				if BurnStart(&c2) < sIn.T0 {
-					plan.Notes = append(plan.Notes, fmt.Sprintf("%s (%s m/s) would have to start before entering %s's SoI — this arrival is too fast for the available thrust.", tooFast, toFixed(DvMag(cap), 0), via.Name))
-				}
-			}
 			Fly(plan.Burn, plan.Control, cap)
+			tuned := false
+			if plan.Control == ControlVector && plan.Burn != nil {
+				// vector aim brakes against the velocity relative to via, even before entering its SoI;
+				// there's no orbit lock to finish the job, so the burn is tuned on the flown result
+				// (a long burn, or braking early, which lowers v_inf and so the periapsis)
+				cap.AimRel = via
+				rp := via.Radius + plan.TargetAltitude
+				tuned = tuneCapture(eph, arrTraj, cap, via, rp, rp)
+			}
+			if plan.Burn != nil && sIn != nil && BurnStart(cap) < sIn.T0 && !tuned {
+				plan.Notes = append(plan.Notes, fmt.Sprintf("%s (%s m/s) would have to start before entering %s's SoI — this arrival is too fast for the available thrust.", tooFast, toFixed(DvMag(cap), 0), via.Name))
+			} else if plan.Control == ControlVector && plan.Burn != nil && !tuned {
+				plan.Notes = append(plan.Notes, fmt.Sprintf("%s (%s m/s) couldn't be tuned to a circular orbit at this thrust; expect a correction burn after it.", captureUntuned, toFixed(DvMag(cap), 0)))
+			}
 			plan.Nodes = cat(preN, cap)
 			plan.CaptureDv = fptr(DvMag(cap))
 			if plan.Kind == KindParent {
@@ -1301,6 +1318,84 @@ func ApplyOption(eph *Ephemeris, craft CraftState, plan *TransferPlan, opt *Tran
 			plan.Notes = append(plan.Notes, fmt.Sprintf("Arrival plane is %s° off the wanted plane (enable capture to add a plane-change burn).", toFixed(err, 1)))
 		}
 	}
+}
+
+// tuneCapture tunes a vector-aimed capture burn (aimed relative to via, possibly starting before
+// entering its SoI): burn centre and held [prograde, normal, radial] mix, so the flown burn ends in
+// the orbit rp x ra around via (ra = rp: circular). Flown from a state on the arrival trajectory
+// before the burn. Reports whether the tuned burn gets there (Pe and Ap within 5 %); n is left as
+// it was otherwise.
+func tuneCapture(eph *Ephemeris, arrival *Trajectory, n *ManeuverNode, via *Body, rp, ra float64) bool {
+	dur := BurnTiming(DvMag(n), *n.Burn).Duration
+	t0 := BurnStart(n) - 0.5*dur - 60 // room to start earlier
+	var from *Section
+	for _, s := range arrival.Sections {
+		if s.Arc == nil && s.T0 <= t0 && s.T1 > t0 {
+			from = s
+		}
+	}
+	if from == nil {
+		return false
+	}
+	st := StateAt(from.Conic, t0)
+	horizon := n.T - t0 + 2*dur + 600
+	w0 := V3{}
+	for _, s := range arrival.Sections {
+		if s.Frame == via && s.Arc == nil {
+			w0 = s.Conic.W
+			break
+		}
+	}
+	mk := func(x []float64) *ManeuverNode {
+		c := *n
+		c.T = n.T + x[0]
+		c.Dv = V3{x[1], x[2], x[3]}
+		return &c
+	}
+	result := func(c *ManeuverNode) (Conic, bool) {
+		if BurnStart(c) < t0 {
+			return Conic{}, false
+		}
+		tr := Predict(eph, from.Frame, st.R, st.V, t0, PredictOptions{Nodes: []*ManeuverNode{c}, Horizon: horizon, MaxSections: 6})
+		for _, x := range tr.Sections {
+			if x.End == EndImpact {
+				return Conic{}, false
+			}
+		}
+		s := sectionAfter(tr, via, c.T)
+		if s == nil {
+			return Conic{}, false
+		}
+		return s.Conic, true
+	}
+	dv0 := jmax(DvMag(n), 1)
+	cost := func(x []float64) float64 {
+		c, ok := result(mk(x))
+		if !ok || !(c.E < 1) {
+			return 1e12
+		}
+		dp := 100 * (Periapsis(c) - rp) / rp
+		da := 100 * (Apoapsis(c) - ra) / ra
+		tilt := 0.0
+		if Len(w0) > 0 {
+			tilt = math.Acos(jmax(-1, jmin(1, Dot(c.W, w0)))) * 180 / math.Pi
+		}
+		return dp*dp + da*da + tilt*tilt + 1e-2*(Len(V3{x[1], x[2], x[3]})/dv0)
+	}
+	x0 := []float64{0, n.Dv[0], n.Dv[1], n.Dv[2]}
+	steps := []float64{0.1 * dur, 0.05 * dv0, 0.05 * dv0, 0.05 * dv0}
+	res := NelderMead(cost, x0, steps, NMOptions{MaxIter: 300})
+	for i := range steps {
+		steps[i] *= 0.2
+	}
+	res = NelderMead(cost, res.X, steps, NMOptions{MaxIter: 200})
+	best := mk(res.X)
+	c, ok := result(best)
+	if !ok || math.Abs(Periapsis(c)-rp) > 0.05*rp || !(c.E < 1) || math.Abs(Apoapsis(c)-ra) > 0.05*ra {
+		return false
+	}
+	n.T, n.Dv = best.T, best.Dv
+	return true
 }
 
 type midResult struct {
@@ -1448,7 +1543,10 @@ func finishWithPlane(eph *Ephemeris, craft CraftState, plan *TransferPlan, via *
 		}
 	}
 	if s != nil {
-		tPe := capA.T
+		tPe := NextTimeOfTrue(s.Conic, 0, s.T0) // the arrival periapsis (capA.T may have been tuned off it)
+		if !finite(tPe) {
+			tPe = capA.T
+		}
 		st := StateAt(s.Conic, tPe)
 		r, v := st.R, st.V
 		rp := Len(r)
@@ -1456,6 +1554,10 @@ func finishWithPlane(eph *Ephemeris, craft CraftState, plan *TransferPlan, via *
 		vE := math.Sqrt(via.Mu * (2/rp - 2/(rp+ra)))
 		capB := NewNode(tPe, V3{vE - Len(v), 0, 0})
 		Fly(plan.Burn, plan.Control, capB)
+		if capA.AimRel != nil {
+			capB.AimRel = capA.AimRel
+			tuneCapture(eph, arrival, capB, via, rp, ra)
+		}
 		ell := after(cat(pre, capB))
 		if ell != nil && ell.Conic.E < 1 {
 			pcB := PlaneChangeNode(ell.Conic, DesiredNormal(ell.Conic.W, pt), ell.T0+1)
@@ -2046,6 +2148,10 @@ func PlanCorrection(eph *Ephemeris, craft CraftState, target *Body, opts PlanOpt
 	if plan.IncludeCapture && Periapsis(ev.s.Conic) > target.Radius {
 		if cap := captureAt(ev.s, target); cap != nil {
 			Fly(plan.Burn, plan.Control, cap)
+			if plan.Control == ControlVector && plan.Burn != nil {
+				cap.AimRel = target
+				tuneCapture(eph, ev.traj, cap, target, target.Radius+alt, target.Radius+alt)
+			}
 			plan.Nodes = cat(plan.Nodes, cap)
 			plan.CaptureDv = fptr(DvMag(cap))
 			if plan.Plane != nil {

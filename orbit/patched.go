@@ -261,7 +261,15 @@ func Predict(eph *Ephemeris, frame *Body, r0, v0 V3, t0 float64, opts PredictOpt
 			case n.Track != TrackNone:
 				// tracker-flown: direction follows +-velocity / +-radial at every step
 				nn := n
-				b = IntegrateBurn(f, r, v, t, func(rr, vv V3) V3 { return TrackDir(nn, rr, vv) }, math.Abs(TrackedDv(n)), *n.Burn, eph)
+				dir := func(rr, vv V3, _ float64) V3 { return TrackDir(nn, rr, vv) }
+				if aim := n.AimRel; aim != nil && aim != f && aim.Parent == f && eph != nil {
+					// aimed relative to a moon we haven't reached yet (braking before SoI entry)
+					dir = func(rr, vv V3, tt float64) V3 {
+						l := eph.Local(aim, tt)
+						return TrackDir(nn, Sub(rr, l.R), Sub(vv, l.V))
+					}
+				}
+				b = IntegrateBurn(f, r, v, t, dir, math.Abs(TrackedDv(n)), *n.Burn, eph)
 			default:
 				// finite burn: fixed inertial direction = impulsive delta-v direction at the node time
 				var dir V3
@@ -272,7 +280,7 @@ func Predict(eph *Ephemeris, frame *Body, r0, v0 V3, t0 float64, opts PredictOpt
 					dir = Norm(DvToWorld(ref.R, ref.V, n.Dv))
 				}
 				dirW = &dir
-				b = IntegrateBurn(f, r, v, t, func(V3, V3) V3 { return dir }, Len(n.Dv), *n.Burn, eph)
+				b = IntegrateBurn(f, r, v, t, func(V3, V3, float64) V3 { return dir }, Len(n.Dv), *n.Burn, eph)
 			}
 			cEnd := FromState(b.R, b.V, f.Mu, b.T)
 			sections = append(sections, &Section{Frame: f, Conic: cEnd, T0: t, T1: b.T, End: EndNode, Node: n, Arc: b.Arc, Cutoffs: b.Cutoffs, Spans: b.Spans})
@@ -339,7 +347,7 @@ func firstChildInside(eph *Ephemeris, f *Body, r V3, t float64) *Body {
 // IntegrateBurn integrates a finite burn (RK4): gravity of f plus thrust along direction dir,
 // acceleration a(tau) = a0 / (1 - a0*tau/ve) (mass loss), until dv has been delivered. Only
 // model.Accel and model.Ve are used.
-func IntegrateBurn(f *Body, r0, v0 V3, t0 float64, dir func(r, v V3) V3, dv float64, model BurnModel, eph *Ephemeris) burnResult {
+func IntegrateBurn(f *Body, r0, v0 V3, t0 float64, dir func(r, v V3, t float64) V3, dv float64, model BurnModel, eph *Ephemeris) burnResult {
 	duration := BurnTiming(dv, model).Duration
 	a0 := model.Accel
 	ve := math.Inf(1)
@@ -354,7 +362,7 @@ func IntegrateBurn(f *Body, r0, v0 V3, t0 float64, dir func(r, v V3) V3, dv floa
 	}
 	acc := func(rr, vv V3, tau float64) V3 {
 		d := Len(rr)
-		return Add(Scale(rr, -f.Mu/(d*d*d)), Scale(dir(rr, vv), thrustAcc(tau)))
+		return Add(Scale(rr, -f.Mu/(d*d*d)), Scale(dir(rr, vv, t0+tau), thrustAcc(tau)))
 	}
 	r, v, tau := r0, v0, 0.0
 	arc := []V3{r0}

@@ -539,7 +539,7 @@ export class PlannerPanel {
     const h = n.hold!, now = store.tick?.seconds ?? 0;
     const pct = (x: number) => `${(x * 100).toFixed(0)}%`;
     return el("div", { class: "burn" },
-      el("div", {}, `Vector aim: point ${h.axisName} along prograde ${pct(h.dir[0])} · normal ${pct(h.dir[1])} · radial ${pct(h.dir[2])} (held relative to the orbit)`),
+      el("div", {}, `Vector aim: point ${h.axisName} along prograde ${pct(h.dir[0])} · normal ${pct(h.dir[1])} · radial ${pct(h.dir[2])} (held relative to ${h.relTo ? `your path around ${h.relTo}, even before entering its SoI` : "the orbit"})`),
       el("div", { class: "muted" }, `Full thrust in ${fmtDuration(n.start - now)}, for ${fmtDuration(n.end - n.start)}${n.startClock ? ` (${n.startClock} → ${n.endClock})` : ""}${n.stopAtEntry ? "; stop early on entering another SoI" : ""}.`));
   }
 
