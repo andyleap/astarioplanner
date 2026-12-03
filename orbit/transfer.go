@@ -574,16 +574,23 @@ func refineDeparture(eph *Ephemeris, craft CraftState, seed *ManeuverNode, via *
 	pt := *plan.Plane
 	held := plan.Burn != nil && (plan.Control == ControlVector || plan.Control == ControlTracker2)
 	best := RefineNode(eph, craft, seed, via, plan.TargetAltitude, horizon, step, 250, nil, earliest)
-	bestCost := arrivalCost(best, via, pt, held)
+	bestCost := arrivalCost(best, via, pt, held, plan)
 	// which side of the target the arrival passes sets the arrival plane (and its direction); a
 	// local search can't swing from one side to the other, so start it from a few normal offsets
-	for _, dn := range []float64{0, -1, 1, -3, 3} {
+	var steered RefineResult // the plane-steered refine from the seed itself: the fallback
+	for i, dn := range []float64{0, -1, 1, -3, 3} {
 		s := *seed
 		s.Dv[1] += dn * jmax(2, 0.05*DvMag(seed))
 		r := RefineNode(eph, craft, &s, via, plan.TargetAltitude, horizon, step, 250, plan.Plane, earliest)
-		if c := arrivalCost(r, via, pt, held); c < bestCost {
+		if i == 0 {
+			steered = r
+		}
+		if c := arrivalCost(r, via, pt, held, plan); c < bestCost {
 			best, bestCost = r, c
 		}
+	}
+	if math.IsInf(bestCost, 1) {
+		return steered // nothing clean: keep the plain plane-steered refine (the rest of the planner says why)
 	}
 	return best
 }
@@ -591,8 +598,9 @@ func refineDeparture(eph *Ephemeris, craft CraftState, seed *ManeuverNode, via *
 // arrivalCost estimates a refined departure's total: its burn, the capture into a circular orbit at
 // the arrival periapsis and the plane change to pt (Inf without a clean encounter). held: the plane
 // change is a finite held-frame burn, which turns a large angle as a normal burn (angle x speed)
-// rather than the impulsive chord.
-func arrivalCost(r RefineResult, via *Body, pt PlaneTarget, held bool) float64 {
+// rather than the impulsive chord. An arrival whose capture burn can't be flown at plan's thrust
+// (CaptureFeasible) is no option at all.
+func arrivalCost(r RefineResult, via *Body, pt PlaneTarget, held bool, plan *TransferPlan) float64 {
 	if !r.Encounter || !(r.TargetPe > via.Radius) || r.TargetW == nil {
 		return math.Inf(1)
 	}
@@ -605,12 +613,17 @@ func arrivalCost(r RefineResult, via *Body, pt PlaneTarget, held bool) float64 {
 			break
 		}
 	}
+	rp := via.Radius + plan.TargetAltitude
+	capDv := CaptureDv(via.Mu, vInf, rp)
+	if plan.IncludeCapture && !CaptureFeasible(via, vInf, rp, capDv, plan.Burn, plan.Control == ControlVector) {
+		return math.Inf(1)
+	}
 	angle := PlaneError(*r.TargetW, pt)
 	plane := PlaneChangeEstimate(via, r.TargetPe, angle)
 	if held && angle > 0 {
 		plane *= (angle / 2) / math.Sin(angle/2) // chord -> arc
 	}
-	return DvMag(r.Node) + CaptureDv(via.Mu, vInf, r.TargetPe) + plane
+	return DvMag(r.Node) + capDv + plane
 }
 
 // sectionAfter is the first non-burn conic in frame starting at or after t (the orbit left by a node at t).

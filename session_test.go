@@ -119,7 +119,7 @@ func fixtureState(t *testing.T, belt *V3) (*state, uint64) {
 		st.names[b.UID] = b.Name
 		st.bodies[b.UID] = b
 		if b.UID == fx.Target && belt != nil {
-			b.Rings = []ringInfo{{Inner: 80000, Outer: 120000, Axis: *belt, MotionNormal: *belt}}
+			b.Rings = []ringInfo{{Inner: 20000, Outer: 30000, Axis: *belt, MotionNormal: *belt}}
 		}
 	}
 	for _, b := range fx.BodiesLive {
@@ -278,7 +278,7 @@ func TestSessionPlaneTarget(t *testing.T) {
 	}
 	cos := orbit.Dot(final.Conic.W, orbit.V3(belt))
 	if ang := math.Acos(math.Max(-1, math.Min(1, cos))) * 180 / math.Pi; ang > 5 {
-		t.Fatalf("final plane %.2f° from the belt normal", ang)
+		t.Fatalf("final plane %.2f° from the belt normal: %v", ang, s.plan.Notes)
 	}
 }
 
