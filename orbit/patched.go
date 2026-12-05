@@ -54,6 +54,9 @@ type Section struct {
 	Cutoffs *V3
 	// Spans is, for a two-tracker burn, the axes in the order flown, each with its start / release time.
 	Spans []Span
+	// LockNeed is, for an orbit-lock burn, the change it had to make at its start (LockNeed):
+	// what picked the tracker attitude, so the instructions pick the same one.
+	LockNeed *V3
 }
 
 // TrajEvent is a notable point on a trajectory.
@@ -252,9 +255,13 @@ func Predict(eph *Ephemeris, frame *Body, r0, v0 V3, t0 float64, opts PredictOpt
 			}
 			var b burnResult
 			var dirW *V3 // untracked burn's world direction (kept by a continuation)
+			var lockNeed *V3
 			switch {
 			case n.Track == TrackCircularize:
-				b = IntegrateOrbitLock(f, r, v, t, *n.Burn, eph)
+				need := LockNeed(r, v, f.Mu)
+				lockNeed = &need
+				m, ax := lockModel(n, lockNeed)
+				b = IntegrateOrbitLock(f, r, v, t, m, ax, eph)
 			case n.Track == TrackOrbital && n.Burn.Axes != nil:
 				// two trackers: every needed axis at 100 % from the start, each released once its share is delivered
 				b = IntegrateAxisBurn(f, r, v, t, n, eph)
@@ -283,7 +290,7 @@ func Predict(eph *Ephemeris, frame *Body, r0, v0 V3, t0 float64, opts PredictOpt
 				b = IntegrateBurn(f, r, v, t, func(V3, V3, float64) V3 { return dir }, Len(n.Dv), *n.Burn, eph)
 			}
 			cEnd := FromState(b.R, b.V, f.Mu, b.T)
-			sections = append(sections, &Section{Frame: f, Conic: cEnd, T0: t, T1: b.T, End: EndNode, Node: n, Arc: b.Arc, Cutoffs: b.Cutoffs, Spans: b.Spans})
+			sections = append(sections, &Section{Frame: f, Conic: cEnd, T0: t, T1: b.T, End: EndNode, Node: n, Arc: b.Arc, Cutoffs: b.Cutoffs, Spans: b.Spans, LockNeed: lockNeed})
 			r, v, t = b.R, b.V, b.T
 			events = append(events, TrajEvent{Kind: EventBurnEnd, T: t, Frame: f, R: r, Alt: Len(r) - f.Radius})
 			if b.Stop == stopImpact {
@@ -415,8 +422,11 @@ func IntegrateBurn(f *Body, r0, v0 V3, t0 float64, dir func(r, v V3, t float64) 
 }
 
 // IntegrateOrbitLock is the game's circularize assist: thrust toward circular velocity at the
-// current radius until within 0.1 m/s of it (or 2x the planned time as a safety stop).
-func IntegrateOrbitLock(f *Body, r0, v0 V3, t0 float64, model BurnModel, eph *Ephemeris) burnResult {
+// current radius until within 0.1 m/s of it (or 2x the planned time as a safety stop). The lock
+// only fires thrusters, it never turns the ship: with ax set (attitude held by two trackers), each
+// craft axis pinned to [prograde, normal, radial] (TrackerFrame) fires on its own toward its share
+// of the needed change, up to its own thrust. Without ax, thrust a0 points straight at it.
+func IntegrateOrbitLock(f *Body, r0, v0 V3, t0 float64, model BurnModel, ax *AxisAccel, eph *Ephemeris) burnResult {
 	a0 := model.Accel
 	ve := math.Inf(1)
 	if finite(model.Ve) && model.Ve > 0 {
@@ -424,16 +434,50 @@ func IntegrateOrbitLock(f *Body, r0, v0 V3, t0 float64, model BurnModel, eph *Ep
 	}
 	need := Len(Sub(CircularVelocity(r0, v0, f.Mu), v0))
 	maxT := jmax(1, (2*need)/jmax(a0, 1e-9))
+	if ax != nil {
+		// the slowest axis sets the length
+		want, e := Sub(CircularVelocity(r0, v0, f.Mu), v0), TrackerFrame(r0, v0)
+		for k := 0; k < 3; k++ {
+			w := Dot(want, e[k])
+			a := ax.Neg[k]
+			if w >= 0 {
+				a = ax.Pos[k]
+			}
+			if math.Abs(w) > 0.1 && a > 0 {
+				maxT = jmax(maxT, 2*math.Abs(w)/a)
+			}
+		}
+	}
 	massFrac := 1.0
-	acc := func(rr, vv V3) V3 {
-		d := Len(rr)
+	// thrust is the lock's thrust acceleration at (rr, vv) and its flow (start-mass accel, m/s^2)
+	thrust := func(rr, vv V3) (V3, float64) {
 		want := Sub(CircularVelocity(rr, vv, f.Mu), vv)
 		wl := Len(want)
-		g := Scale(rr, -f.Mu/(d*d*d))
 		if wl < 1e-9 {
-			return g
+			return V3{}, 0
 		}
-		return Add(g, Scale(want, jmin(a0/massFrac, wl/0.5)/wl)) // eases in at the end
+		if ax == nil {
+			a := jmin(a0/massFrac, wl/0.5) // eases in at the end
+			return Scale(want, a/wl), a * massFrac
+		}
+		e := TrackerFrame(rr, vv)
+		out, flow := V3{}, 0.0
+		for k := 0; k < 3; k++ {
+			w := Dot(want, e[k])
+			cap := ax.Neg[k]
+			if w >= 0 {
+				cap = ax.Pos[k]
+			}
+			a := jmin(cap/massFrac, math.Abs(w)/0.5)
+			out = Add(out, Scale(e[k], jsign(w)*a))
+			flow += a * massFrac
+		}
+		return out, flow
+	}
+	acc := func(rr, vv V3) V3 {
+		d := Len(rr)
+		a, _ := thrust(rr, vv)
+		return Add(Scale(rr, -f.Mu/(d*d*d)), a)
 	}
 	r, v, tau, i := r0, v0, 0.0, 0
 	arc := []V3{r0}
@@ -441,6 +485,7 @@ func IntegrateOrbitLock(f *Body, r0, v0 V3, t0 float64, model BurnModel, eph *Ep
 	var entered *Body
 	for tau < maxT && i < 100000 && Len(Sub(CircularVelocity(r, v, f.Mu), v)) > 0.1 {
 		dt := jmin(jmin(maxT/80, (0.0125*Len(r))/jmax(Len(v), 1e-3)), 0.5)
+		_, flow := thrust(r, v)
 		k1v, k1r := acc(r, v), v
 		k2r := Add(v, Scale(k1v, dt/2))
 		k2v := acc(Add(r, Scale(k1r, dt/2)), k2r)
@@ -451,7 +496,7 @@ func IntegrateOrbitLock(f *Body, r0, v0 V3, t0 float64, model BurnModel, eph *Ep
 		r = Add(r, Scale(Add(Add(k1r, Scale(k2r, 2)), Add(Scale(k3r, 2), k4r)), dt/6))
 		v = Add(v, Scale(Add(Add(k1v, Scale(k2v, 2)), Add(Scale(k3v, 2), k4v)), dt/6))
 		if finite(ve) {
-			massFrac = jmax(1e-6, massFrac-(a0/ve)*dt)
+			massFrac = jmax(1e-6, massFrac-(flow/ve)*dt)
 		}
 		tau += dt
 		i++
@@ -483,7 +528,7 @@ func IntegrateOrbitLock(f *Body, r0, v0 V3, t0 float64, model BurnModel, eph *Ep
 // pressing one key at a time does. n.Burn.Axes must be set.
 func IntegrateAxisBurn(f *Body, r0, v0 V3, t0 float64, n *ManeuverNode, eph *Ephemeris) burnResult {
 	model := n.Burn
-	ax := model.Axes
+	ax := NodeAxes(n)
 	ve := math.Inf(1)
 	if finite(model.Ve) && model.Ve > 0 {
 		ve = model.Ve
@@ -870,10 +915,12 @@ func continuation(n *ManeuverNode, b burnResult, dirW *V3, t float64) *ManeuverN
 		mf = 1
 	}
 	m.Accel /= mf
-	if m.Axes != nil {
-		ax := AxisAccel{Pos: Scale(m.Axes.Pos, 1/mf), Neg: Scale(m.Axes.Neg, 1/mf)}
+	if cur := NodeAxes(n); cur != nil {
+		// keep flying the attitude already set up: the rest can't switch trackers mid-burn
+		ax := AxisAccel{Pos: Scale(cur.Pos, 1/mf), Neg: Scale(cur.Neg, 1/mf)}
 		m.Axes = &ax
 	}
+	m.Attitudes = nil
 	c := *n
 	c.Dv, c.Burn, c.FixedDir = rest, &m, dirW
 	c.T = 0

@@ -78,13 +78,22 @@ this after a tap; switching apps may turn it off — the button shows the curren
 
 | Setting | What you need | Burns |
 |---|---|---|
-| **2 trackers** | two trackers facing different directions | any direction; keys are pressed one after another, 1 s apart |
+| **2+ trackers** | two (or more) trackers facing different directions | any direction; keys are pressed one after another, 1 s apart |
 | **1 tracker** | one tracker | prograde / retrograde only |
 | **Free aim** | (advanced) | fixed-direction burns, flown by hand |
 
 The planner picks the best one your ship supports. With two trackers set to **Prograde** and
 **Zenith**, the ship's attitude follows your orbit during the burn; on an eccentric orbit the game
 settles halfway between the two, which the planner accounts for.
+
+Which tracker goes on Prograde, which on Zenith, and whether either is **inverted** is chosen per
+burn so your strongest engines do the work. For example, a ship with its main engines at the back
+flies a retrograde burn with the forward tracker on *inverse* Prograde and holds forward thrust.
+Burn guidance says when the settings change from the previous burn. Trackers a burn doesn't use are
+listed as **Off**. Orbit-lock (circularize) burns get tracker settings too: the lock only fires
+thrusters and never turns the ship, so the trackers aim the ship first. The setup is picked from
+the whole correction the lock will make, including the radial part on an eccentric orbit, so the
+slowest direction gets the strongest thrusters available.
 
 ### Start and stop cues
 

@@ -303,6 +303,13 @@ func (in *snapInput) build(mode string, plan *orbit.TransferPlan, ship *orbit.Sh
 		if o.Burn.Axes != nil {
 			b["axes"] = map[string]any{"pos": p3(o.Burn.Axes.Pos), "neg": p3(o.Burn.Axes.Neg)}
 		}
+		if len(o.Burn.Attitudes) > 0 {
+			atts := make([]any, 0, len(o.Burn.Attitudes))
+			for _, a := range o.Burn.Attitudes {
+				atts = append(atts, map[string]any{"pos": p3(a.Pos), "neg": p3(a.Neg)})
+			}
+			b["attitudes"] = atts
+		}
 		opts["burn"] = b
 	}
 	live := make([]map[string]any, 0, len(in.live))

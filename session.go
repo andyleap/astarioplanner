@@ -429,7 +429,8 @@ func (s *session) modelOf(f *orbit.CraftDetail) *orbit.BurnModel {
 			for _, x := range append(axes.Pos[:], axes.Neg[:]...) {
 				acc = math.Max(acc, x)
 			}
-			return &orbit.BurnModel{Accel: acc, Ve: veOf(orbit.BestAxis(f)), Axes: axes}
+			return &orbit.BurnModel{Accel: acc, Ve: veOf(orbit.BestAxis(f)), Axes: axes,
+				Attitudes: orbit.AttitudeAccels(f.Trackers, f.Thrust.Axes, m)}
 		}
 	}
 	axis := orbit.BestAxis(f)

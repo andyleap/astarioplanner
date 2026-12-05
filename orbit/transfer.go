@@ -15,7 +15,8 @@ import (
 // Control says how burns will be flown.
 //   - ControlFree:     manual aim, a fixed inertial direction (the default)
 //   - ControlTracker1: one tracker block on (inverse) prograde: tracked prograde / retrograde only
-//   - ControlTracker2: two perpendicular trackers (prograde + zenith): any orbital-frame direction, tracked
+//   - ControlTracker2: two perpendicular trackers ((inverse) prograde + (inverse) zenith, picked per
+//     burn for the strongest engines): any orbital-frame direction, tracked
 //   - ControlVector: vector free-aim, the theoretical ideal: each burn's direction is held relative
 //     to prograde / normal / radial for the whole burn, firing the strongest thruster axis
 const (
@@ -1930,7 +1931,7 @@ func FinalizeNodes(plan *TransferPlan, eph *Ephemeris, craft *CraftState) {
 func Fly(burn *BurnModel, control string, n *ManeuverNode) *ManeuverNode {
 	n.Burn = burn
 	if n.Circular && (control == ControlTracker1 || control == ControlTracker2) {
-		n.Track = TrackCircularize // the game's orbit lock does it: no keys, any attitude
+		n.Track = TrackCircularize // the game's orbit lock does it: no keys; the trackers aim the best engine
 		return n
 	}
 	if control == ControlTracker1 {

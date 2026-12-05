@@ -113,7 +113,7 @@ export class PlannerPanel {
     this.controlSel.append(
       el("option", { value: "free" }, "Free aim (hand-flown, no trackers)"),
       el("option", { value: "tracker1" }, "1 tracker: prograde / retrograde only"),
-      el("option", { value: "tracker2" }, "2 trackers (prograde + zenith): any direction"),
+      el("option", { value: "tracker2" }, "2+ trackers: any direction (best engines per burn)"),
       el("option", { value: "vector" }, "Vector free-aim (theoretical: direction held relative to prograde)"));
     this.controlSel.onchange = () => store.cmd({ op: "control", control: this.controlSel.value as Control });
     this.root.append(
@@ -557,7 +557,7 @@ export class PlannerPanel {
     const { start, holds, settings: insSettings } = sch;
     const hs = sch.hudStart, he = sch.hudEnd;
     const lines: (HTMLElement | string)[] = [
-      el("div", {}, ...insSettings.map((s) => el("div", {}, `• ${s.tracker} → ${s.mode}${s.invert ? " (Invert ON)" : " (Invert off)"}`))),
+      el("div", {}, ...insSettings.map((s) => el("div", {}, s.mode === "Off" ? `• ${s.tracker} → Off` : `• ${s.tracker} → ${s.mode}${s.invert ? " (Invert ON)" : " (Invert off)"}`))),
       el("div", { class: "big" }, hs
         ? `START when longitude reads ${hs.lonLabel} (lat ${hs.latLabel}) — ≈ ${hs.label}, in ${fmtDuration(Math.max(0, start - now))}`
         : `START at ${sch.startClock ?? ""}, in ${fmtDuration(Math.max(0, start - now))}`),

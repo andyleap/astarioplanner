@@ -36,7 +36,6 @@ type Schedule struct {
 // BurnSchedule works out the schedule of node n from the predicted trajectory (which may be nil).
 // eph and tick (both optional) add the HUD readings.
 func BurnSchedule(n *ManeuverNode, traj *Trajectory, f *CraftDetail, eph *Ephemeris, tick *Tick) *Schedule {
-	ins := TrackerInstructions(n, f.Trackers, f.Thrust.Axes, MassOf(f))
 	var sec *Section
 	if traj != nil {
 		for _, s := range traj.Sections {
@@ -46,6 +45,11 @@ func BurnSchedule(n *ManeuverNode, traj *Trajectory, f *CraftDetail, eph *Epheme
 			}
 		}
 	}
+	var need *V3 // orbit lock: the change it makes from its predicted start picks the attitude
+	if sec != nil {
+		need = sec.LockNeed
+	}
+	ins := trackerInstructions(n, need, f.Trackers, f.Thrust.Axes, MassOf(f))
 	var start float64
 	if sec != nil {
 		start = sec.T0

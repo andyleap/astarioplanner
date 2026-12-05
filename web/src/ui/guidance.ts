@@ -83,7 +83,7 @@ export class GuidancePanel {
       setText(this.cue, "Check “Plan with” and the flight control in the Planner, then re-plan.");
       return;
     }
-    this.renderSettings(cur);
+    this.renderSettings(cur, all.slice(0, idx - 1).reverse().find((s) => !s.problem));
     this.renderTimeline(cur, now);
 
     const hs = cur.hudStart, he = cur.hudEnd;
@@ -139,14 +139,18 @@ export class GuidancePanel {
     this.note.style.display = note ? "" : "none";
   }
 
-  private renderSettings(cur: BurnScheduleMsg) {
+  private renderSettings(cur: BurnScheduleMsg, prev?: BurnScheduleMsg) {
     const kinds = store.planState?.nodes.find((n) => n.id === cur.nodeId)?.kinds;
-    const key = cur.settings.map((s) => `${s.tracker}|${s.mode}|${s.invert}`).join(";") + "|" + (kinds ?? []).join(",");
+    const trackersKey = (s: BurnScheduleMsg) => s.settings.map((x) => `${x.tracker}|${x.mode}|${x.invert}`).join(";");
+    // the trackers need re-setting when this burn uses another attitude than the burn before it
+    const changed = !!prev && prev.settings.length > 0 && cur.settings.length > 0 && trackersKey(prev) !== trackersKey(cur);
+    const key = trackersKey(cur) + "|" + (kinds ?? []).join(",") + "|" + changed;
     if (key === this.settingsKey) return;
     this.settingsKey = key;
     this.settings.replaceChildren(
       ...(kinds?.length ? [el("div", { class: "big" }, `Thrusters: ${kindsLabel(kinds)} only (switch the others off)`)] : []),
-      ...cur.settings.map((s) => el("div", {}, `${s.tracker} → ${s.mode}${s.invert ? " (Invert ON)" : ""}`)));
+      ...(changed ? [el("div", { class: "warn" }, "Tracker settings changed from the last burn:")] : []),
+      ...cur.settings.map((s) => el("div", {}, s.mode === "Off" ? `${s.tracker} → Off` : `${s.tracker} → ${s.mode}${s.invert ? " (Invert ON)" : ""}`)));
   }
 
   /** Timeline: lead-in, then one chunk per key (with the pauses between), and the moving cursor. */

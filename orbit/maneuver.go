@@ -16,12 +16,13 @@ const (
 	TrackVelocity = "velocity"
 	// TrackRadial: one tracker on (inverse) zenith; thrust +-position, magnitude dv[2] (+ = zenith).
 	TrackRadial = "radial"
-	// TrackOrbital: two perpendicular trackers (prograde + zenith) lock the attitude to the orbital
-	// frame; any [prograde, normal, radial] mix, held in that frame.
+	// TrackOrbital: two perpendicular trackers (one on (inverse) prograde, one on (inverse) zenith)
+	// lock the attitude to the orbital frame; any [prograde, normal, radial] mix, held in that
+	// frame. Which trackers / inversions is picked per burn for the strongest engines (BestAttitude).
 	TrackOrbital = "orbital"
-	// TrackCircularize: flown with the game's orbit-lock assist; it thrusts (all axes, any attitude)
-	// toward circular velocity at the current radius until the orbit is circular. dv[0] is the
-	// planned estimate.
+	// TrackCircularize: flown with the game's orbit-lock assist; it thrusts (all axes) toward
+	// circular velocity at the current radius until the orbit is circular. dv[0] is the planned
+	// estimate. The trackers still set the attitude: they point the strongest engine along it.
 	TrackCircularize = "circularize"
 	// TrackHold: vector aim holds the attitude so the thrust stays at a fixed [prograde, normal,
 	// radial] direction (the true orbital frame, re-aimed continuously); magnitude |dv|.
@@ -65,7 +66,56 @@ type BurnModel struct {
 	// Axes (two-tracker flight): full-throttle acceleration (at burn start) available along +/- of
 	// each orbital-frame component [prograde, normal, radial]. The axes are flown one after another
 	// (largest component first), each held at 100 % until it has delivered its share of the delta-v.
+	// With Attitudes set, Axes is the envelope (best per direction over all attitudes).
 	Axes *AxisAccel
+	// Attitudes (two-tracker flight, optional): the accelerations of every tracker attitude the
+	// craft can hold. Each node flies the one BestAttitude picks for its delta-v (see NodeAxes).
+	Attitudes []AxisAccel
+}
+
+// NodeAxes is the per-component acceleration node n is flown with (two-tracker flight): the
+// attitude BestAttitude picks for its delta-v when the model lists attitudes, else Burn.Axes.
+func NodeAxes(n *ManeuverNode) *AxisAccel {
+	if n.Burn == nil {
+		return nil
+	}
+	if len(n.Burn.Attitudes) > 0 {
+		if i := BestAttitude(n.Dv, n.Burn.Attitudes); i >= 0 {
+			a := n.Burn.Attitudes[i]
+			return &a
+		}
+	}
+	return n.Burn.Axes
+}
+
+// lockModel is the burn model an orbit-lock (circularize) node is flown with: with tracker
+// attitudes, the trackers hold the attitude LockAttitude picks for need (the change at the lock's
+// start; nil when unknown: then the one for its pro/retrograde delta-v), so the thrust is that
+// attitude's, not the envelope's. ax (nil without attitudes) is that attitude's per-component
+// thrust: the lock fires those axes, it doesn't turn the ship.
+func lockModel(n *ManeuverNode, need *V3) (m BurnModel, ax *AxisAccel) {
+	m = *n.Burn
+	if len(m.Attitudes) > 0 {
+		if need != nil {
+			if i := LockAttitude(*need, m.Attitudes); i >= 0 {
+				a := m.Attitudes[i]
+				ax = &a
+			}
+		}
+		if ax == nil {
+			ax = NodeAxes(n)
+		}
+		if ax != nil {
+			a := ax.Pos[0]
+			if n.Dv[0] < 0 {
+				a = ax.Neg[0]
+			}
+			if a > 0 {
+				m.Accel = a
+			}
+		}
+	}
+	return m, ax
 }
 
 // AxisAccel is the acceleration along +/- each orbital-frame component.
@@ -138,7 +188,7 @@ func AxisTimes(n *ManeuverNode) (V3, bool) {
 	if n.Burn == nil || n.Burn.Axes == nil || n.Track != TrackOrbital {
 		return V3{}, false
 	}
-	ax := n.Burn.Axes
+	ax := NodeAxes(n)
 	var out V3
 	for k := 0; k < 3; k++ {
 		d := n.Dv[k]
@@ -190,6 +240,10 @@ func BurnStart(n *ManeuverNode) float64 {
 		}
 		// one axis after another, centred
 		return n.T - (at[0]+at[1]+at[2]+jmax(0, float64(used-1))*AxisGap)/2
+	}
+	if n.Track == TrackCircularize {
+		m, _ := lockModel(n, nil)
+		return n.T - BurnTiming(Len(n.Dv), m).Half
 	}
 	return n.T - BurnTiming(Len(n.Dv), *n.Burn).Half
 }

@@ -342,6 +342,220 @@ func TestTrackerInstructions(t *testing.T) {
 	}
 }
 
+func TestTrackerAttitudePerBurn(t *testing.T) {
+	trk := func(forward int) TrackerBlock { return TrackerBlock{Forward: forward, Mode: "none"} }
+	// main engine pushes forward (+Z), everything else weak
+	axes := make([]AxisThrust, 6)
+	for k := range axes {
+		axes[k] = AxisThrust{Available: 1000, Count: 1}
+	}
+	axes[4].Available = 50000
+	two := []TrackerBlock{trk(4), trk(2)}
+	orbital := func(dv V3) *ManeuverNode {
+		n := NewNode(0, dv)
+		n.Track = TrackOrbital
+		return n
+	}
+	// retrograde: the forward tracker on inverse prograde, hold forward
+	ins := TrackerInstructions(orbital(V3{-100, 0, 0}), two, axes, 1000)
+	if len(ins.Settings) != 2 || ins.Settings[0].Tracker.Forward != 4 || ins.Settings[0].Mode != "Prograde" || !ins.Settings[0].Invert {
+		t.Fatalf("%+v", ins.Settings)
+	}
+	if len(ins.Holds) != 1 || ins.Holds[0].Axis != 4 || ins.Holds[0].Does != "retrograde" {
+		t.Fatalf("%+v", ins.Holds)
+	}
+	closeTo(t, ins.BurnTime, 100*1000/50000.0, 6)
+	// prograde: no inversion, still forward
+	ins = TrackerInstructions(orbital(V3{100, 0, 0}), two, axes, 1000)
+	if ins.Settings[0].Tracker.Forward != 4 || ins.Settings[0].Invert || ins.Holds[0].Axis != 4 {
+		t.Fatalf("%+v %+v", ins.Settings, ins.Holds)
+	}
+	// radial in: the forward tracker goes on (inverse) zenith instead
+	ins = TrackerInstructions(orbital(V3{0, 0, -100}), two, axes, 1000)
+	if ins.Settings[1].Tracker.Forward != 4 || ins.Settings[1].Mode != "Zenith" || !ins.Settings[1].Invert || ins.Holds[0].Axis != 4 {
+		t.Fatalf("%+v %+v", ins.Settings, ins.Holds)
+	}
+	// engine pushing up (+Y) only: roles swap, the up tracker goes on prograde
+	axes[4].Available, axes[2].Available = 1000, 50000
+	ins = TrackerInstructions(orbital(V3{100, 0, 0}), two, axes, 1000)
+	if ins.Settings[0].Tracker.Forward != 2 || ins.Settings[1].Tracker.Forward != 4 || ins.Holds[0].Axis != 2 {
+		t.Fatalf("%+v %+v", ins.Settings, ins.Holds)
+	}
+	// a third tracker not used is switched off
+	ins = TrackerInstructions(orbital(V3{100, 0, 0}), []TrackerBlock{trk(4), trk(2), trk(0)}, axes, 1000)
+	if len(ins.Settings) != 3 || ins.Settings[2].Mode != "Off" || ins.Holds[0].Axis != 2 {
+		t.Fatalf("%+v %+v", ins.Settings, ins.Holds)
+	}
+}
+
+func TestOrbitLockTrackerSetup(t *testing.T) {
+	trk := func(forward int) TrackerBlock { return TrackerBlock{Forward: forward, Mode: "none"} }
+	axes := make([]AxisThrust, 6)
+	for k := range axes {
+		axes[k] = AxisThrust{Available: 1000, Count: 1}
+	}
+	axes[4].Available = 50000 // forward main engine
+	circ := func(dv float64) *ManeuverNode {
+		n := NewNode(0, V3{dv, 0, 0})
+		n.Circular, n.Track = true, TrackCircularize
+		return n
+	}
+	// two trackers, braking: forward tracker on inverse prograde so the main engine pushes retrograde
+	ins := TrackerInstructions(circ(-100), []TrackerBlock{trk(4), trk(2)}, axes, 1000)
+	if len(ins.Settings) != 2 || ins.Settings[0].Tracker.Forward != 4 || ins.Settings[0].Mode != "Prograde" || !ins.Settings[0].Invert {
+		t.Fatalf("%+v", ins.Settings)
+	}
+	if len(ins.Holds) != 1 || ins.Holds[0].Axis != -1 {
+		t.Fatalf("%+v", ins.Holds)
+	}
+	closeTo(t, ins.BurnTime, 2, 6)
+	// speeding up: no inversion
+	ins = TrackerInstructions(circ(100), []TrackerBlock{trk(4), trk(2)}, axes, 1000)
+	if ins.Settings[0].Tracker.Forward != 4 || ins.Settings[0].Invert {
+		t.Fatalf("%+v", ins.Settings)
+	}
+	// one tracker: still aimed (inverse prograde for braking with a forward engine)
+	ins = TrackerInstructions(circ(-100), []TrackerBlock{trk(4)}, axes, 1000)
+	if len(ins.Settings) != 1 || !ins.Settings[0].Invert {
+		t.Fatalf("%+v", ins.Settings)
+	}
+	// no trackers: just the lock
+	ins = TrackerInstructions(circ(-100), nil, axes, 1000)
+	if len(ins.Settings) != 0 || ins.Holds[0].Axis != -1 {
+		t.Fatalf("%+v", ins)
+	}
+	// the model flies the lock with the chosen attitude's thrust, not the envelope's
+	axes[2].Available = 80000 // up engine: stronger, but only usable when +Y is on (retro)grade
+	trackers := []TrackerBlock{trk(4), trk(2)}
+	n := circ(-100)
+	n.Burn = &BurnModel{Accel: 80, Ve: math.Inf(1), Axes: OrbitalAxisAccel(trackers, axes, 1000), Attitudes: AttitudeAccels(trackers, axes, 1000)}
+	if m, _ := lockModel(n, nil); m.Accel != 80 {
+		t.Fatalf("accel %v", m.Accel)
+	}
+	axes[2].Available = 1000
+	n.Burn.Attitudes = AttitudeAccels(trackers, axes, 1000)
+	m, ax := lockModel(n, nil)
+	if m.Accel != 50 || ax == nil || ax.Neg[0] != 50 || ax.Pos[2] != 1 {
+		t.Fatalf("accel %v %+v", m.Accel, ax)
+	}
+}
+
+// On an eccentric orbit the lock also has a radial change to make: the trackers put the stronger
+// of the two thrusters on that side, and the predictor and the burn card agree on it.
+func TestOrbitLockRadialAttitude(t *testing.T) {
+	trk := func(forward int) TrackerBlock { return TrackerBlock{Forward: forward, Mode: "none"} }
+	axes := make([]AxisThrust, 6)
+	for k := range axes {
+		axes[k] = AxisThrust{Available: 500, Count: 1}
+	}
+	axes[4].Available = 50000 // forward main engine
+	axes[2].Available = 5000  // up thrusters (push +Y)
+	trackers := []TrackerBlock{trk(4), trk(2)}
+	craft := &CraftDetail{Mass: 1000, DryMass: 1000, Trackers: trackers, Thrust: ThrustInfo{Axes: axes}}
+	// braking with a radial-in part: the lock wants +Y pointing radial-in (the up tracker inverted)
+	n := NewNode(0, V3{-100, 0, 0})
+	n.Circular, n.Track = true, TrackCircularize
+	need := V3{-100, 0, -40}
+	ins := trackerInstructions(n, &need, trackers, axes, 1000)
+	if len(ins.Settings) != 2 || ins.Settings[0].Tracker.Forward != 4 || !ins.Settings[0].Invert ||
+		ins.Settings[1].Tracker.Forward != 2 || ins.Settings[1].Mode != "Zenith" || !ins.Settings[1].Invert {
+		t.Fatalf("%+v", ins.Settings)
+	}
+	closeTo(t, ins.BurnTime, 8, 6) // radial 40 m/s at 5 m/s^2 is the slowest axis
+	// radial-out part: the up tracker on plain zenith
+	need = V3{-100, 0, 40}
+	if ins = trackerInstructions(n, &need, trackers, axes, 1000); ins.Settings[1].Invert {
+		t.Fatalf("%+v", ins.Settings)
+	}
+	// through the predictor: rising (radial velocity > 0) the lock pushes radial in, so +Y faces in
+	body := bareBody()
+	rp := 7e6
+	vc := math.Sqrt(3.986e14 / rp)
+	n = NewNode(10, V3{-0.05 * vc, 0, 0})
+	n.Circular, n.Track = true, TrackCircularize
+	n.Burn = &BurnModel{Accel: 50, Ve: math.Inf(1), Axes: OrbitalAxisAccel(trackers, axes, 1000), Attitudes: AttitudeAccels(trackers, axes, 1000)}
+	tr := Predict(nil, body, V3{rp, 0, 0}, V3{40, 0, vc * 1.05}, 0, PredictOptions{Nodes: []*ManeuverNode{n}, Horizon: 3000})
+	sch := BurnSchedule(n, tr, craft, nil, nil)
+	if sch.Section == nil || sch.Section.LockNeed == nil || !(sch.Section.LockNeed[2] < -1) {
+		t.Fatalf("lock need %+v", sch.Section)
+	}
+	if len(sch.Settings) != 2 || sch.Settings[1].Tracker.Forward != 2 || !sch.Settings[1].Invert {
+		t.Fatalf("%+v", sch.Settings)
+	}
+	fin := tr.Sections[len(tr.Sections)-1].Conic
+	if !(fin.E < 0.002) {
+		t.Fatalf("e = %v", fin.E)
+	}
+}
+
+// The orbit lock only fires thrusters: with the attitude held, a radial error is fixed by the
+// (weak) radial axis, not by turning the main engine onto it.
+func TestOrbitLockPerAxis(t *testing.T) {
+	body := bareBody()
+	rp := 7e6
+	vc := math.Sqrt(3.986e14 / rp)
+	// at a point with radial velocity: circular needs both a prograde and a radial change
+	r0, v0 := V3{rp, 0, 0}, V3{30, 0, vc * 1.05}
+	model := BurnModel{Accel: 5, Ve: math.Inf(1)}
+	free := IntegrateOrbitLock(body, r0, v0, 0, model, nil, nil)
+	weak := IntegrateOrbitLock(body, r0, v0, 0, model, &AxisAccel{Pos: V3{5, 5, 0.5}, Neg: V3{5, 5, 0.5}}, nil)
+	for _, b := range []burnResult{free, weak} {
+		if b.Stop != stopDone || Len(Sub(CircularVelocity(b.R, b.V, body.Mu), b.V)) > 0.2 {
+			t.Fatalf("not circular: %+v", b.Stop)
+		}
+	}
+	// 30 m/s radial at 0.5 m/s^2 takes ~60 s+; pointing straight at it only ~ |need| / 5
+	if !(weak.T-free.T > 20) {
+		t.Fatalf("free %v s, per-axis %v s", free.T, weak.T)
+	}
+}
+
+func TestAttitudeBurnModel(t *testing.T) {
+	trk := func(forward int) TrackerBlock { return TrackerBlock{Forward: forward, Mode: "none"} }
+	axes := make([]AxisThrust, 6)
+	for k := range axes {
+		axes[k] = AxisThrust{Available: 1000, Count: 1}
+	}
+	axes[4].Available = 4000 // forward main engine
+	trackers := []TrackerBlock{trk(4), trk(2)}
+	env := OrbitalAxisAccel(trackers, axes, 1000)
+	model := &BurnModel{Accel: 4, Ve: math.Inf(1), Axes: env, Attitudes: AttitudeAccels(trackers, axes, 1000)}
+	// envelope: 4 m/s^2 along +-prograde and +-radial, 1 along normal (no tracker pins Z on normal)
+	if env.Pos[0] != 4 || env.Neg[0] != 4 || env.Neg[2] != 4 || env.Pos[1] != 1 {
+		t.Fatalf("%+v", env)
+	}
+	// retrograde + radial in: one attitude can't put the main engine on both; the plan uses the pick
+	n := NewNode(1000, V3{-400, 0, -100})
+	n.Track, n.Burn = TrackOrbital, model
+	at, ok := AxisTimes(n)
+	if !ok {
+		t.Fatal("no axis times")
+	}
+	closeTo(t, at[0], 100, 6) // 400 m/s on the main engine
+	closeTo(t, at[2], 100, 6) // 100 m/s on a 1 m/s^2 thruster (not the envelope's 4)
+	// the predictor flies the same
+	body := bareBody()
+	r, v := V3{7e6, 0, 0}, V3{0, 0, math.Sqrt(3.986e14 / 7e6)}
+	tr := Predict(nil, body, r, v, 0, PredictOptions{Nodes: []*ManeuverNode{n}, Horizon: 3000})
+	var sec *Section
+	for _, s := range tr.Sections {
+		if s.Arc != nil {
+			sec = s
+			break
+		}
+	}
+	if sec == nil || len(sec.Spans) != 2 {
+		t.Fatalf("%+v", sec)
+	}
+	closeTo(t, sec.Spans[0].End-sec.Spans[0].Start, 100, 0)
+	closeTo(t, sec.Spans[1].End-sec.Spans[1].Start, 100, 0)
+	// a continuation keeps flying that attitude even if the rest alone would pick another
+	c := continuation(n, burnResult{Rest: V3{0, 0, -50}, MassFrac: 1}, nil, 1000)
+	if c == nil || c.Burn.Attitudes != nil || c.Burn.Axes.Neg[2] != 1 {
+		t.Fatalf("%+v", c)
+	}
+}
+
 func TestTwoTrackerBurn(t *testing.T) {
 	body := bareBody()
 	r, v := V3{7e6, 0, 0}, V3{0, 0, math.Sqrt(3.986e14 / 7e6)}
